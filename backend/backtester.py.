@@ -1,0 +1,84 @@
+from dataclasses import dataclass
+from typing import Dict, List
+import pandas as pd
+
+
+@dataclass
+class BacktestConfig:
+    initial_balance: float = 10_000.0
+    spread_points: float = 0.25
+    slippage_points: float = 0.10
+    commission_per_trade: float = 7.0
+    lot_size: float = 0.1
+    contract_size: float = 100.0
+    target_win_rate_min: float = 80.0
+    target_win_rate_max: float = 90.0
+
+
+def run_backtest(df: pd.DataFrame, cfg: BacktestConfig) -> Dict:
+    balance = cfg.initial_balance
+    peak_balance = balance
+    max_drawdown_pct = 0.0
+    wins = 0
+    losses = 0
+    pnls: List[float] = []
+
+    total_cost_points = cfg.spread_points + cfg.slippage_points
+    commission = cfg.commission_per_trade * cfg.lot_size
+
+    for _, row in df.iterrows():
+        sig = str(row["signal"]).upper()
+        if sig not in {"BUY", "SELL"}:
+            continue
+
+        entry = float(row["entry"])
+        exit_price = float(row["exit"])
+
+        if sig == "BUY":
+            eff_entry = entry + total_cost_points
+            diff = exit_price - eff_entry
+        else:
+            eff_entry = entry - total_cost_points
+            diff = eff_entry - exit_price
+
+        net_pnl = (diff * cfg.lot_size * cfg.contract_size) - commission
+        balance += net_pnl
+        pnls.append(net_pnl)
+
+        if net_pnl > 0:
+            wins += 1
+        else:
+            losses += 1
+
+        if balance > peak_balance:
+            peak_balance = balance
+        if peak_balance > 0:
+            dd_pct = ((peak_balance - balance) / peak_balance) * 100.0
+            max_drawdown_pct = max(max_drawdown_pct, dd_pct)
+
+    total_trades = wins + losses
+    win_rate = (wins / total_trades) * 100.0 if total_trades > 0 else 0.0
+
+    return {
+        "total_trades": total_trades,
+        "wins": wins,
+        "losses": losses,
+        "win_rate_pct": round(win_rate, 2),
+        "meets_test_target": cfg.target_win_rate_min <= win_rate <= cfg.target_win_rate_max,
+        "final_balance": round(balance, 2),
+        "net_profit": round(balance - cfg.initial_balance, 2),
+        "max_drawdown_pct": round(max_drawdown_pct, 2),
+        "note": "Target win rate 80-90% hanya sasaran pengujian, bukan jaminan hasil.",
+    }
+
+
+def evaluate_with_forward_test(
+    df: pd.DataFrame,
+    cfg: BacktestConfig,
+    split_ratio: float = 0.7,
+) -> Dict:
+    split_idx = int(len(df) * split_ratio)
+    return {
+        "backtest_in_sample": run_backtest(df.iloc[:split_idx], cfg),
+        "forward_test_out_of_sample": run_backtest(df.iloc[split_idx:], cfg),
+    }
